@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>MomentX Runner</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#0b1026; font-family:Arial,Helvetica,sans-serif; touch-action:none; }
+  #wrap { position:relative; width:100%; height:100%; display:flex; align-items:center; justify-content:center; background:linear-gradient(#0b1026,#1b2a5e); }
+  canvas { display:block; width:100%; height:100%; max-width:960px; max-height:540px; background:#87ceeb; }
+  #hud { position:absolute; top:10px; left:0; right:0; display:flex; justify-content:center; gap:24px; color:#fff; font-weight:bold; font-size:20px; text-shadow:2px 2px 0 #000; pointer-events:none; }
+  #overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#fff; text-align:center; background:rgba(0,0,0,.45); }
+  #overlay h1 { font-size:44px; margin-bottom:10px; text-shadow:3px 3px 0 #000; }
+  #overlay p { font-size:18px; margin:4px 16px; text-shadow:1px 1px 0 #000; }
+  #btn { margin-top:18px; padding:14px 36px; font-size:22px; font-weight:bold; border:none; border-radius:12px; background:#ffd23f; color:#222; cursor:pointer; box-shadow:0 4px 0 #c79a00; }
+  #btn:active { transform:translateY(3px); box-shadow:0 1px 0 #c79a00; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="960" height="540"></canvas>
+  <div id="hud"><span id="score">Score: 0</span><span id="coins">Coins: 0</span><span id="best">Best: 0</span></div>
+  <div id="overlay">
+    <h1 id="title">🏃 MomentX Runner</h1>
+    <p id="msg">Jump over blocks, collect coins, don't crash!</p>
+    <p>⌨️ Space / ↑ / W &nbsp;•&nbsp; 📱 Tap &nbsp;•&nbsp; Double-tap = double jump</p>
+    <button id="btn">▶ Play</button>
+  </div>
+</div>
+<script>
+(function(){
+  "use strict";
+  var canvas = document.getElementById("game");
+  var ctx = canvas.getContext("2d");
+  var W = canvas.width, H = canvas.height;
+  var groundY = H - 80;
+  var scoreEl = document.getElementById("score");
+  var coinsEl = document.getElementById("coins");
+  var bestEl = document.getElementById("best");
+  var overlay = document.getElementById("overlay");
+  var titleEl = document.getElementById("title");
+  var msgEl = document.getElementById("msg");
+  var btn = document.getElementById("btn");
+
+  var state = "menu"; // menu | playing | over
+  var frame = 0, score = 0, coinCount = 0, speed = 6;
+  var best = 0;
+  try { best = parseInt(localStorage.getItem("momentxRunnerBest") || "0", 10) || 0; } catch(e) {}
+  bestEl.textContent = "Best: " + best;
+
+  var player, obstacles, coins, clouds, particles, spawnTimer, coinTimer;
+
+  function reset(){
+    player = { x:120, y:groundY-48, w:36, h:48, vy:0, jumps:0, leg:0 };
+    obstacles = []; coins = []; particles = [];
+    clouds = [];
+    for (var i=0;i<6;i++) clouds.push({x:Math.random()*W, y:30+Math.random()*110, s:0.6+Math.random()});
+    frame = 0; score = 0; coinCount = 0; speed = 6;
+    spawnTimer = 70; coinTimer = 40;
+    updateHud();
+  }
+  function updateHud(){
+    scoreEl.textContent = "Score: " + Math.floor(score);
+    coinsEl.textContent = "Coins: " + coinCount;
+    bestEl.textContent = "Best: " + best;
+  }
+  function jump(){
+    if (state !== "playing") return;
+    if (player.jumps < 2){
+      player.vy = player.jumps === 0 ? -15.5 : -12.5;
+      player.jumps++;
+      burst(player.x+18, player.y+player.h, "#ffffff", 6);
+    }
+  }
+  function start(){
+    reset();
+    state = "playing";
+    overlay.classList.add("hidden");
+  }
+  function gameOver(){
+    state = "over";
+    var final = Math.floor(score);
+    if (final > best){
+      best = final;
+      try { localStorage.setItem("momentxRunnerBest", String(best)); } catch(e) {}
+    }
+    updateHud();
+    titleEl.textContent = "💥 Game Over!";
+    msgEl.textContent = "Score: " + final + "   •   Coins: " + coinCount + "   •   Best: " + best;
+    btn.textContent = "↻ Play Again";
+    overlay.classList.remove("hidden");
+    burst(player.x+18, player.y+24, "#ff5252", 24);
+  }
+  function burst(x,y,color,n){
+    for (var i=0;i<n;i++){
+      particles.push({x:x,y:y,vx:(Math.random()-0.5)*7,vy:(Math.random()-0.8)*7,life:28,color:color});
+    }
+  }
+  function rectsOverlap(a,b){
+    return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+  }
+
+  function update(){
+    frame++;
+    // clouds always drift
+    clouds.forEach(function(c){ c.x -= 0.7*c.s; if (c.x < -90){ c.x = W+20; c.y = 30+Math.random()*110; } });
+    particles = particles.filter(function(p){ p.x+=p.vx; p.y+=p.vy; p.vy+=0.35; return --p.life>0; });
+
+    if (state !== "playing") return;
+
+    speed = 6 + Math.min(7, frame/900);
+    score += speed * 0.12;
+
+    // player physics
+    player.vy += 0.8;
+    player.y += player.vy;
+    if (player.y >= groundY - player.h){
+      player.y = groundY - player.h;
+      player.vy = 0; player.jumps = 0;
+    }
+    player.leg += speed * 0.06;
+
+    // spawn obstacles
+    if (--spawnTimer <= 0){
+      var tall = Math.random() < 0.35;
+      var h = tall ? 72 : 44;
+      obstacles.push({ x:W+20, y:groundY-h, w:34, h:h });
+      spawnTimer = Math.max(48, 95 - frame/60) + Math.random()*45;
+    }
+    // spawn coins (arc of 3-5)
+    if (--coinTimer <= 0){
+      var n = 3 + Math.floor(Math.random()*3);
+      var baseY = groundY - 90 - Math.random()*110;
+      for (var i=0;i<n;i++){
+        coins.push({ x:W+20+i*42, y:baseY - Math.sin(i/(n-1)*Math.PI)*36, r:14, taken:false, spin:Math.random()*6 });
+      }
+      coinTimer = 150 + Math.random()*160;
+    }
+
+    obstacles.forEach(function(o){ o.x -= speed; });
+    obstacles = obstacles.filter(function(o){ return o.x > -60; });
+    coins.forEach(function(c){ c.x -= speed; c.spin += 0.15; });
+    coins = coins.filter(function(c){ return c.x > -40 && !c.taken; });
+
+    var hitBox = { x:player.x+5, y:player.y+4, w:player.w-10, h:player.h-4 };
+    for (var i=0;i<obstacles.length;i++){
+      if (rectsOverlap(hitBox, obstacles[i])){ gameOver(); return; }
+    }
+    coins.forEach(function(c){
+      var dx = (player.x+18)-c.x, dy = (player.y+24)-c.y;
+      if (dx*dx+dy*dy < 42*42){
+        c.taken = true; coinCount++; score += 25;
+        burst(c.x, c.y, "#ffd23f", 10);
+      }
+    });
+    updateHud();
+  }
+
+  function draw(){
+    // sky
+    var grad = ctx.createLinearGradient(0,0,0,H);
+    grad.addColorStop(0,"#5db9f5"); grad.addColorStop(0.75,"#bfe9ff"); grad.addColorStop(1,"#e8fbff");
+    ctx.fillStyle = grad; ctx.fillRect(0,0,W,H);
+    // sun
+    ctx.fillStyle = "#ffd23f";
+    ctx.beginPath(); ctx.arc(W-110, 80, 42, 0, Math.PI*2); ctx.fill();
+    // clouds
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    clouds.forEach(function(c){
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 26*c.s, 0, Math.PI*2);
+      ctx.arc(c.x+30*c.s, c.y+4, 20*c.s, 0, Math.PI*2);
+      ctx.arc(c.x-30*c.s, c.y+6, 18*c.s, 0, Math.PI*2);
+      ctx.fill();
+    });
+    // distant hills (parallax)
+    ctx.fillStyle = "#8fd18b";
+    var off = (frame*1.2) % 320;
+    for (var x=-320;x<W+320;x+=320){
+      ctx.beginPath(); ctx.arc(x-off+160, groundY+10, 170, Math.PI, 0); ctx.fill();
+    }
+    // ground
+    ctx.fillStyle = "#4caf50"; ctx.fillRect(0, groundY, W, 14);
+    ctx.fillStyle = "#8d6e63"; ctx.fillRect(0, groundY+14, W, H-groundY-14);
+    ctx.fillStyle = "rgba(0,0,0,0.15)";
+    var goff = (frame*speed) % 64;
+    for (var gx=-64; gx<W+64; gx+=64) ctx.fillRect(gx-goff, groundY+34, 34, 8);
+
+    // coins
+    coins.forEach(function(c){
+      var squash = Math.abs(Math.cos(c.spin));
+      ctx.save(); ctx.translate(c.x,c.y); ctx.scale(Math.max(0.25,squash),1);
+      ctx.fillStyle = "#ffd23f"; ctx.strokeStyle = "#c79a00"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0,0,c.r,0,Math.PI*2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#c79a00"; ctx.font = "bold 16px Arial"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("★",0,1);
+      ctx.restore();
+    });
+    // obstacles
+    obstacles.forEach(function(o){
+      ctx.fillStyle = "#e53935"; ctx.fillRect(o.x,o.y,o.w,o.h);
+      ctx.fillStyle = "#b71c1c"; ctx.fillRect(o.x,o.y,o.w,8);
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(o.x+6,o.y+14,6,6); ctx.fillRect(o.x+o.w-12,o.y+14,6,6);
+    });
+    // particles
+    particles.forEach(function(p){ ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,5,5); });
+
+    // player (original stick runner with cap)
+    var p = player, cx = p.x+p.w/2;
+    ctx.strokeStyle = "#1a237e"; ctx.lineWidth = 6; ctx.lineCap = "round";
+    var airborne = p.y < groundY - p.h - 2;
+    var swing = airborne ? 0.7 : Math.sin(p.leg)*14;
+    // legs
+    ctx.beginPath();
+    ctx.moveTo(cx, p.y+30); ctx.lineTo(cx+swing, p.y+48);
+    ctx.moveTo(cx, p.y+30); ctx.lineTo(cx-swing, p.y+48);
+    // body
+    ctx.moveTo(cx, p.y+14); ctx.lineTo(cx, p.y+30);
+    // arms
+    ctx.moveTo(cx, p.y+18); ctx.lineTo(cx-swing*0.9, p.y+30);
+    ctx.moveTo(cx, p.y+18); ctx.lineTo(cx+swing*0.9, p.y+30);
+    ctx.stroke();
+    // head
+    ctx.fillStyle = "#ffcc80";
+    ctx.beginPath(); ctx.arc(cx, p.y+8, 10, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = "#1a237e"; ctx.lineWidth = 2; ctx.stroke();
+    // cap
+    ctx.fillStyle = "#e53935";
+    ctx.beginPath(); ctx.arc(cx, p.y+6, 10, Math.PI, 0); ctx.fill();
+    ctx.fillRect(cx+4, p.y+2, 14, 4);
+    // eye
+    ctx.fillStyle = "#222"; ctx.fillRect(cx+4, p.y+6, 3, 3);
+  }
+
+  function loop(){ update(); draw(); requestAnimationFrame(loop); }
+
+  // controls
+  window.addEventListener("keydown", function(e){
+    if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW"){
+      e.preventDefault();
+      if (state === "playing") jump(); else start();
+    }
+    if (e.code === "Enter" && state !== "playing") start();
+  });
+  canvas.addEventListener("pointerdown", function(e){ e.preventDefault(); if (state === "playing") jump(); });
+  document.getElementById("wrap").addEventListener("touchstart", function(e){
+    if (state === "playing"){ e.preventDefault(); jump(); }
+  }, { passive:false });
+  btn.addEventListener("click", function(e){ e.stopPropagation(); start(); });
+
+  reset();
+  loop();
+})();
+</script>
+</body>
+</html>
